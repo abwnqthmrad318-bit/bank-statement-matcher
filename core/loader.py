@@ -130,6 +130,17 @@ def load_statement(file) -> pd.DataFrame:
     if "description" in df.columns:
         df["description"] = df["description"].fillna("").astype(str).str.strip()
 
+    # هوية الدافع: نص دائمًا (حتى لا يتحول الهاتف/الرقم إلى رقم عشري)
+    for identity in ("payer_name", "payer_phone", "payer_id"):
+        if identity in df.columns:
+            df[identity] = (
+                df[identity]
+                .fillna("")
+                .astype(str)
+                .str.replace(r"\.0$", "", regex=True)
+                .str.strip()
+            )
+
     before = len(df)
     df = df.dropna(subset=["date", "amount"]).reset_index(drop=True)
     dropped = before - len(df)

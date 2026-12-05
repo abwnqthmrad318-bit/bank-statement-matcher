@@ -22,6 +22,16 @@ def _force_utf8() -> None:
             stream.reconfigure(encoding="utf-8", errors="replace")
 
 
+def _parse_date(text: str):
+    """قراءة تاريخ من سطر الأوامر."""
+    from datetime import date as date_cls
+
+    try:
+        return date_cls.fromisoformat(text)
+    except ValueError:
+        raise SystemExit(f"تاريخ غير صالح: {text} (المطلوب YYYY-MM-DD)")
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="مطابقة كشف البنك مع سجل المعاملات وإخراج تقرير Excel."
@@ -33,6 +43,26 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--days", type=int, default=3, help="تسامح التاريخ بالأيام")
     parser.add_argument("--amount", type=float, default=0.01, help="تسامح المبلغ")
+    parser.add_argument(
+        "--era-rule",
+        choices=["date", "amount", "column"],
+        default="date",
+        help="طريقة تحديد الفئة (قديمة/جديدة) عند غياب عمود العملة",
+    )
+    parser.add_argument(
+        "--ratio", type=float, default=100.0, help="نسبة الاستبدال: كم قديم يعادل 1 جديد"
+    )
+    parser.add_argument(
+        "--old-threshold",
+        type=float,
+        default=10_000.0,
+        help="حدّ المبلغ الذي يُعدّ قديمًا (مع --era-rule amount)",
+    )
+    parser.add_argument(
+        "--redenomination-date",
+        default="2025-12-01",
+        help="تاريخ إصدار العملة الجديدة (YYYY-MM-DD)",
+    )
     parser.add_argument(
         "--keep-internal",
         action="store_true",
@@ -54,6 +84,10 @@ def main(argv: list[str] | None = None) -> int:
         date_tolerance_days=args.days,
         amount_tolerance=args.amount,
         exclude_internal_transfers=not args.keep_internal,
+        era_rule=args.era_rule,
+        redenomination_ratio=args.ratio,
+        old_amount_threshold=args.old_threshold,
+        redenomination_date=_parse_date(args.redenomination_date),
     )
 
     try:
@@ -67,9 +101,17 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     summary = build_summary(result)
-    print("\n📊 الملخص")
-    for _, row in summary.iterrows():
-        print(f"  {row['البند']}: {row['العدد']}")
+    print("\n📊 الملخص حسب العملة")
+    if summary.empty:
+        print("  (لا توجد حركات)")
+    else:
+        for _, row in summary.iterrows():
+            print(
+                f"  {row['العملة']}: بنك {row['حركات البنك']} · سجل {row['حركات السجل']} | "
+                f"دقيق {row['✅ دقيق']} · تقريبي {row['⚠️ تقريبي']} · "
+                f"فروقات {row['❌ بنك فقط'] + row['❌ سجل فقط']} · "
+                f"داخلية {row['🏦 داخلية']} · شيكات {row['📝 شيكات']}"
+            )
     print(f"\n✅ تم حفظ التقرير في: {args.out.resolve()}")
     return 0
 

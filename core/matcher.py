@@ -1,5 +1,5 @@
 # core/matcher.py
-"""محرك المطابقة بين كشف البنك وسجل المعاملات."""
+"""محرك المطابقة بين كشف البنك وسجل المعاملات — لكل عملة على حدة."""
 
 from __future__ import annotations
 
@@ -9,47 +9,130 @@ from collections import defaultdict, deque
 import pandas as pd
 
 from config import MatchConfig
+from core.currencies import classify_currencies, label_for_key, ordered_groups
 from core.special_cases import split_special_cases
 
 logger = logging.getLogger(__name__)
 
+SPECIAL_KEYS = (
+    "internal_statement",
+    "internal_ledger",
+    "pending_checks_statement",
+    "pending_checks_ledger",
+)
+
 
 def match(statement: pd.DataFrame, ledger: pd.DataFrame, cfg: MatchConfig) -> dict:
-    """مطابقة دقيقة ثم تقريبية، مع استبعاد الحالات الخاصة."""
-    stmt_split = split_special_cases(statement, cfg)
-    led_split = split_special_cases(ledger, cfg)
+    """مطابقة دقيقة ثم تقريبية داخل كل مجموعة عملة (قديمة/جديدة/أجنبية)."""
+    statement = _ensure_classified(statement, cfg)
+    ledger = _ensure_classified(ledger, cfg)
 
-    stmt = stmt_split["normal"]
-    led = led_split["normal"]
+    groups: dict[str, dict] = {}
+    matched: list[tuple] = []
+    unmatched_statement: list[pd.DataFrame] = []
+    unmatched_ledger: list[pd.DataFrame] = []
+    special_parts: dict[str, list[pd.DataFrame]] = {key: [] for key in SPECIAL_KEYS}
 
-    exact = _match_exact(stmt, led, cfg)
-    stmt = stmt.drop(index=exact["stmt_idx"])
-    led = led.drop(index=exact["led_idx"])
+    for key in ordered_groups(statement, ledger):
+        stmt_group = statement[statement["currency_group"] == key].reset_index(drop=True)
+        led_group = ledger[ledger["currency_group"] == key].reset_index(drop=True)
+        group = _match_group(stmt_group, led_group, cfg)
+        group["key"] = key
+        group["label"] = label_for_key((statement, ledger), key)
+        group["counts"] = _count_group(group, stmt_group, led_group)
+        groups[key] = group
 
-    fuzzy = _match_fuzzy(stmt, led, cfg)
-    stmt = stmt.drop(index=fuzzy["stmt_idx"])
-    led = led.drop(index=fuzzy["led_idx"])
+        matched.extend(group["matched"])
+        unmatched_statement.append(group["unmatched_statement"])
+        unmatched_ledger.append(group["unmatched_ledger"])
+        for name in SPECIAL_KEYS:
+            special_parts[name].append(group["special_cases"][name])
+
+        logger.info(
+            "%s — دقيق %d، تقريبي %d، متبقٍ بنك %d، متبقٍ سجل %d",
+            group["label"],
+            group["counts"]["exact"],
+            group["counts"]["fuzzy"],
+            group["counts"]["unmatched_statement"],
+            group["counts"]["unmatched_ledger"],
+        )
 
     result = {
+        "matched": matched,
+        "unmatched_statement": _concat(unmatched_statement, statement),
+        "unmatched_ledger": _concat(unmatched_ledger, ledger),
+        "special_cases": {
+            name: _concat(parts, statement if "statement" in name else ledger)
+            for name, parts in special_parts.items()
+        },
+        "groups": groups,
+    }
+
+    logger.info(
+        "الإجمالي: %d مطابقة على %d مجموعة عملة",
+        len(matched),
+        len(groups),
+    )
+    return result
+
+
+def _ensure_classified(df: pd.DataFrame, cfg: MatchConfig) -> pd.DataFrame:
+    if "currency_group" in df.columns:
+        return df
+    return classify_currencies(df, cfg)
+
+
+def _concat(frames: list[pd.DataFrame], fallback: pd.DataFrame) -> pd.DataFrame:
+    frames = [frame for frame in frames if frame is not None]
+    if not frames:
+        return fallback.iloc[0:0].reset_index(drop=True)
+    return pd.concat(frames, ignore_index=True)
+
+
+def _count_group(group: dict, stmt: pd.DataFrame, led: pd.DataFrame) -> dict:
+    special = group["special_cases"]
+    return {
+        "statement_rows": len(stmt),
+        "ledger_rows": len(led),
+        "exact": len([pair for pair in group["matched"] if pair[2] == "exact"]),
+        "fuzzy": len([pair for pair in group["matched"] if pair[2] == "fuzzy"]),
+        "unmatched_statement": len(group["unmatched_statement"]),
+        "unmatched_ledger": len(group["unmatched_ledger"]),
+        "internal_statement": len(special["internal_statement"]),
+        "internal_ledger": len(special["internal_ledger"]),
+        "pending_statement": len(special["pending_checks_statement"]),
+        "pending_ledger": len(special["pending_checks_ledger"]),
+    }
+
+
+def _match_group(stmt: pd.DataFrame, led: pd.DataFrame, cfg: MatchConfig) -> dict:
+    stmt_split = split_special_cases(stmt, cfg)
+    led_split = split_special_cases(led, cfg)
+
+    normal_stmt = stmt_split["normal"]
+    normal_led = led_split["normal"]
+
+    exact = _match_exact(normal_stmt, normal_led, cfg)
+    normal_stmt = normal_stmt.drop(index=exact["stmt_idx"])
+    normal_led = normal_led.drop(index=exact["led_idx"])
+
+    fuzzy = _match_fuzzy(normal_stmt, normal_led, cfg)
+    normal_stmt = normal_stmt.drop(index=fuzzy["stmt_idx"])
+    normal_led = normal_led.drop(index=fuzzy["led_idx"])
+
+    return {
         "matched": exact["pairs"] + fuzzy["pairs"],
-        "unmatched_statement": stmt.reset_index(drop=True),
-        "unmatched_ledger": led.reset_index(drop=True),
+        "unmatched_statement": normal_stmt.reset_index(drop=True),
+        "unmatched_ledger": normal_led.reset_index(drop=True),
         "special_cases": {
             "internal_statement": stmt_split["internal"],
             "internal_ledger": led_split["internal"],
             "pending_checks_statement": stmt_split["pending_checks"],
             "pending_checks_ledger": led_split["pending_checks"],
         },
+        "statement": stmt,
+        "ledger": led,
     }
-
-    logger.info(
-        "مطابقة: %d دقيق، %d تقريبي، %d غير مطابق (بنك)، %d غير مطابق (سجل)",
-        len(exact["pairs"]),
-        len(fuzzy["pairs"]),
-        len(result["unmatched_statement"]),
-        len(result["unmatched_ledger"]),
-    )
-    return result
 
 
 def _make_key(date, amount, reference, cfg: MatchConfig) -> tuple:
@@ -102,7 +185,6 @@ def _match_fuzzy(stmt: pd.DataFrame, led: pd.DataFrame, cfg: MatchConfig) -> dic
         if candidates.empty:
             continue
 
-        # الأقرب تاريخاً ثم الأقل فرقاً في المبلغ
         order = (
             (pd.to_datetime(candidates["date"]) - pd.Timestamp(row["date"]))
             .abs()
