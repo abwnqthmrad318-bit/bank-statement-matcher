@@ -125,6 +125,28 @@ matcher/
 
 ---
 
+## ١٢) النشر على Streamlit Community Cloud (رابط يعمل من أي جهاز)
+
+المستودع: <https://github.com/abwnqthmrad318-bit/bank-statement-matcher>
+
+[![Deploy](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://share.streamlit.io/deploy?repository=abwnqthmrad318-bit/bank-statement-matcher&branch=main&mainModule=app.py)
+
+الخطوات:
+
+1. سجّل الدخول إلى <https://share.streamlit.io> بحساب GitHub نفسه.
+2. اضغط **Create app** → **Deploy a public app from GitHub**.
+3. املأ: Repository `abwnqthmrad318-bit/bank-statement-matcher` · Branch `main` · Main file path `app.py`.
+4. في **Advanced settings** اختر Python 3.12.
+5. **Deploy** — يظهر الرابط بعد دقيقتين تقريبًا بالشكل
+   `https://bank-statement-matcher-xxxx.streamlit.app`.
+
+تحديث نسخة السحابة: `git add -A; git commit -m "تحديث"; git push` ثم اضغط **Reboot** في لوحة Streamlit.
+
+> ملاحظة خصوصية: عند استخدام الرابط السحابي تُرفع الملفات إلى خوادم Streamlit أثناء المعالجة.
+> للتشغيل السري: استخدم النسخة المحلية عبر `run.bat`.
+
+---
+
 ## ١١) ما تم إصلاحه مقارنةً بالنسخة الأولى
 
 - مطابقة المراجع **المكررة** لم تكن تعمل (كانت تختار أول صف وتكرره) → الآن `deque` لكل مفتاح.
